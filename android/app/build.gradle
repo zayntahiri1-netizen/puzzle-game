@@ -1,0 +1,198 @@
+apply plugin: 'com.android.application'
+
+/* ═══════════════════════════════════════════════════════════════
+   رقم الإصدار التلقائي — يمنع خطأ "رمز الإصدار مستخدم من قبل"
+
+   • VERSION_CODE_BASE : أرضية ثابتة (ارفعها يدوياً فقط لو احتجت قفزة كبيرة)
+   • BUILD_NUMBER      : يأتي من GitHub Actions (github.run_number) ويزيد
+                         تلقائياً مع كل بناء ← فلا يتكرر رقم أبداً.
+   • محلياً (بلا BUILD_NUMBER) يصبح الرقم = الأرضية فقط.
+
+   مثال: BASE=2 و run_number=7  →  versionCode = 9
+   البناء التالي run_number=8   →  versionCode = 10  ✅ دائماً يزيد
+   ═══════════════════════════════════════════════════════════════ */
+def VERSION_CODE_BASE = 2
+def buildNumber = (System.getenv("BUILD_NUMBER") ?: "0").toInteger()
+def computedVersionCode = VERSION_CODE_BASE + buildNumber
+def computedVersionName = "5.0." + computedVersionCode
+
+android {
+    namespace "com.deciphertahiro.app"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "com.deciphertahiro.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode computedVersionCode
+        versionName computedVersionName
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+            // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+            // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+
+    signingConfigs {
+        release {
+            def ksPath = System.getenv("DECIPHER_KEYSTORE_PATH") ?: project.findProperty("DECIPHER_KEYSTORE_PATH")
+            def ksPass = System.getenv("DECIPHER_KEYSTORE_PASSWORD") ?: project.findProperty("DECIPHER_KEYSTORE_PASSWORD")
+            def kAlias = System.getenv("DECIPHER_KEY_ALIAS") ?: project.findProperty("DECIPHER_KEY_ALIAS")
+            def kPass  = System.getenv("DECIPHER_KEY_PASSWORD") ?: project.findProperty("DECIPHER_KEY_PASSWORD")
+            if (ksPath != null) {
+                storeFile file(ksPath)
+                storePassword ksPass
+                keyAlias kAlias
+                keyPassword kPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            // Use the release signing config only when a keystore is provided (CI).
+            def ksPath = System.getenv("DECIPHER_KEYSTORE_PATH") ?: project.findProperty("DECIPHER_KEYSTORE_PATH")
+            if (ksPath != null) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    // BuildConfig مطلوب لإعداد Unity في مسار هواوي (مُعطَّل افتراضياً منذ AGP 8)
+    buildFeatures {
+        buildConfig true
+    }
+
+    /* ═══════════════════════════════════════════════════════════════
+       مساران للبناء من كود واحد
+
+       gms     → Google Play (الافتراضية): AdMob + UMP + وساطة Unity و Pangle
+                 المخرجات: app-gms-release.aab  (للرفع على Play)
+       huawei  → AppGallery: Unity Ads مباشرة، بلا أي مكتبة من Google
+                 المخرجات: app-huawei-release.apk  (للرفع على AppGallery)
+
+       الكود المشترك في src/main، وما يخصّ كل مسار في src/gms و
+       src/huawei. الويب (www/) واحد للمسارين بلا أي تعديل.
+       ═══════════════════════════════════════════════════════════════ */
+    flavorDimensions "store"
+    productFlavors {
+        gms {
+            dimension "store"
+            // الافتراضية: هي ما يُبنى ويُشغَّل حين لا يُحدَّد مسار (Android Studio / Capacitor run)
+            setDefault(true)   // = isDefault في Kotlin DSL؛ الصيغة الصريحة أضمن في Groovy
+        }
+        huawei {
+            dimension "store"
+            /* ── إعداد Unity Ads (مسار هواوي وحده) ─────────────────────
+               ⚠️ UNITY_GAME_ID: القيمة أدناه هي ما وصلني (800489952)، وهي
+               من 9 أرقام بينما معرّفات Unity Game ID التي أعرفها من 7.
+               تحقّق منها: لوحة Unity → Monetization → Projects → مشروعك
+               → Game IDs → قيمة **Android** (تختلف عن قيمة iOS).
+               وحدات BP_* هي ما طُلب. إن لم تمتلئ في هذا المسار المباشر،
+               فغالباً لأنها وحدات مزايدة (Bidding) مخصّصة للوساطة:
+               استعمل حينها وحدات Unity العادية (Interstitial_Android …). */
+            buildConfigField "String", "UNITY_GAME_ID",      "\"800489952\""
+            buildConfigField "String", "UNITY_BANNER",       "\"BP_Banner_Android\""
+            buildConfigField "String", "UNITY_INTERSTITIAL", "\"BP_Interstitial_Android\""
+            buildConfigField "String", "UNITY_REWARDED",     "\"BP_Rewarded_Android\""
+        }
+    }
+
+    /* ═══════════════════════════════════════════════════════════════
+       تقسيم الحزمة (Google Play فقط — AppGallery يأخذ APK كاملاً)
+
+       • density مُفعَّل: كل جهاز ينزّل صور كثافته وحدها (~0.9 من 3.3 ميغابايت)،
+         وهو ما طلبته Google في تنبيه «تقسيم كثافة مواد العرض».
+       • language مُعطَّل: لا موارد لغوية في أندرويد أصلاً — اللغات السبع
+         داخل JavaScript — فلا مكسب من تقسيمها.
+       • abi مُعطَّل: يُبقي المكتبات الأصلية (من حزم الإعلانات) داخل حزمة
+         الأساس، فلا يصل تثبيت ناقص من مصادر جانبية.
+       ═══════════════════════════════════════════════════════════════ */
+    bundle {
+        language { enableSplit = false }
+        density  { enableSplit = true  }
+        abi      { enableSplit = false }
+    }
+}
+
+repositories {
+    flatDir {
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+
+    /* ═══════════════════════════════════════════════════════════════
+       ما يلي كلّه لمسار gms وحده (gmsImplementation).
+       مسار huawei لا يحمل أي مكتبة من Google — انظر آخر الكتلة.
+       ═══════════════════════════════════════════════════════════════ */
+
+    // ── Firebase (BoM manages compatible versions) ──
+    gmsImplementation platform('com.google.firebase:firebase-bom:34.15.0')
+    /*
+      ملاحظة مهمة (خصوصية/امتثال):
+      واجهة الويب تتصل بـ Firebase عبر JS SDK من gstatic CDN (app/auth/database/functions)،
+      ولا يستخدم كود Java أيّ Firebase أصلاً. لذلك:
+        • حُذف 'firebase-analytics' — كان يُهيّأ تلقائياً ويجمع المعرّف الإعلاني (AD_ID)
+          دون أي استخدام فعلي، ما يخالف تصريح Data Safety ("المعرّف الإعلاني: غرض الإعلان فقط").
+        • auth/database مُبقاة لأن مكوّن google-services يتوقّع منتج Firebase واحداً على الأقل.
+      النتيجة: المعرّف الإعلاني يُستخدم حصراً عبر AdMob لعرض الإعلانات.
+    */
+    gmsImplementation 'com.google.firebase:firebase-auth'
+    gmsImplementation 'com.google.firebase:firebase-database'
+
+    // ── Google User Messaging Platform (UMP) — GDPR/US consent ──
+    gmsImplementation 'com.google.android.ump:user-messaging-platform:3.2.0'
+
+    /* ── Google Mobile Ads SDK (AdMob) ──────────────────────────────
+       23.6.0 → 25.5.0: محوّلا Unity و Pangle الحاليّان مبنيّان ومختبران على
+       25.5.0، والمحوّل يجرّ إصداره معه — فلو بقي السطر على 23.6.0 لرفعه
+       Gradle بصمت. نرفعه هنا صراحةً.
+       ما يتطلّبه: minSdk 24 (موجود). لا شيء ممّا يستعمله الكود حُذف؛
+       getCurrentOrientationAnchoredAdaptiveBannerAdSize «مهجورة» فقط. */
+    gmsImplementation 'com.google.android.gms:play-services-ads:25.5.0'
+
+    /* ── الوساطة: In-App Bidding ───────────────────────────────────
+       الإصداران مبنيّان ومختبران على Google Mobile Ads 25.5.0.
+       معرّفات الشبكتين لا تُكتب في الكود — تُدخَل في لوحة AdMob.
+       Pangle يحتاج مستودعه الخاص (مُضاف في android/build.gradle). */
+    gmsImplementation 'com.google.ads.mediation:unity:4.22.0.0'
+    gmsImplementation 'com.google.ads.mediation:pangle:8.4.0.5.0'
+    // صريحة لأنّ AdMobEngine ينقل خيار الخصوصية الأمريكي عبر MetaData من Unity
+    gmsImplementation 'com.unity3d.ads:unity-ads:4.22.0'
+
+    /* ═══════════════════════════════════════════════════════════════
+       مسار huawei: Unity Ads مباشرة — مكتبة واحدة، بلا Google.
+       الإصدار مثبَّت عند 4.22.0 بالضبط: الواجهة المستعملة «مهجورة» منذ
+       4.19 وستُحذف في 5.0. لا تجعله ديناميكياً (+) أبداً.
+       ═══════════════════════════════════════════════════════════════ */
+    huaweiImplementation 'com.unity3d.ads:unity-ads:4.22.0'
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

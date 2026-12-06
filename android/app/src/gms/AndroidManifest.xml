@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  مسار Google Play وحده — يُدمج فوق src/main/AndroidManifest.xml.
+  مسار هواوي لا يحمل AdMob، فلا معنى لهذه الإعدادات فيه.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- AdMob App ID -->
+        <meta-data
+            android:name="com.google.android.gms.ads.APPLICATION_ID"
+            android:value="ca-app-pub-1725525147318224~6939671809" />
+
+        <!-- يؤجّل تهيئة الإعلانات حتى بعد موافقة المستخدم (UMP) -->
+        <meta-data
+            android:name="com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT"
+            android:value="true" />
+    </application>
+
+    <!--
+      معرّف الإعلانات (Advertising ID) — إلزامي لعمل AdMob على Android 13+.
+      في Play Console → «المعرّفات الإعلانية» الجواب «نعم».
+    -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+
+</manifest>
